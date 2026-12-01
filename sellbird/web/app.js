@@ -570,6 +570,7 @@ const SCREENS = {
   setup:         {place: 'setup'},
   suite:         {place: 'setup', parent: 'setup'},
   company:       {place: 'setup', parent: 'setup'},
+  localai:       {place: 'setup', parent: 'setup'},
   inboxes:       {place: 'setup', parent: 'setup'},
   settings:      {place: 'setup', parent: 'setup'},
   controls:      {place: 'setup', parent: 'setup'},
@@ -586,7 +587,7 @@ const SCREENS = {
 const SCREEN_ALIASES = {outbound: 'outbox', inbound: 'leads', inbox: 'conversations', people: 'prospects',
                         contacts: 'prospects', replies: 'conversations'};
 // Screens that are one decision or one form stay chat width.
-const CARD_SCREENS = ['company', 'settings', 'controls', 'help'];
+const CARD_SCREENS = ['company', 'settings', 'controls', 'help', 'localai'];
 const PARENT_NAMES = {setup: 'Set up', prospects: 'People', mentions: 'Mentions', today: 'Today'};
 let _personId = '';     // whose page the person screen shows
 let _statKey = 'found';  // which number the stat screen shows
@@ -759,7 +760,160 @@ function loadCurrentTab() {
     case 'usage': loadUsage(); break;
     case 'settings': loadSettings(); loadSendingModeCard(); break;
     case 'company': loadCompany(); break;
+    case 'localai': loadLocalAI(); break;
     case 'controls': loadSellbirdStatus(); loadLogs(); break;
+  }
+}
+
+
+// ── Local AI workbench: Ollama workflows and offline semantic search ──
+
+const LOCAL_AI_EXAMPLES = {
+  "business-profile": {
+    company_info: {
+      name: "NovaTech Solutions",
+      industry: "Software and IT services",
+      description: "AI-powered sales automation for small and medium-sized businesses",
+      products: ["AI Sales Automation Platform"],
+      geography: "India"
+    }
+  },
+  "product-icp": {
+    product: {
+      name: "AI Sales Automation Platform",
+      description: "Helps businesses find qualified leads and personalize sales outreach",
+      benefits: ["Lead qualification", "Personalized outreach", "Sales follow-ups"]
+    }
+  },
+  "prospect-research": {
+    prospect: {
+      name: "Example Software Company",
+      website: "https://example.com",
+      industry: "SaaS"
+    },
+    local_evidence: [
+      "Replace this with text collected and saved locally about the prospect."
+    ]
+  },
+  "buying-signals": {
+    evidence: [
+      "The company is hiring two business development representatives.",
+      "The company recently expanded its sales team."
+    ]
+  },
+  "problem-statement": {
+    prospect: {name: "Example Software Company", industry: "SaaS"},
+    research: {evidence: ["The company is hiring sales representatives."]},
+    product: {
+      name: "AI Sales Automation Platform",
+      benefits: ["Lead qualification", "Sales follow-ups"]
+    }
+  },
+  "personalized-email": {
+    prospect: {name: "Example Software Company", contact_name: "Alex"},
+    research: {evidence: ["The company is hiring sales representatives."]},
+    product: {name: "AI Sales Automation Platform"},
+    problem: {problem_statement: "Manual sales follow-ups may consume team time."}
+  },
+  "prospect-score": {
+    company: {name: "Example Software Company", industry: "SaaS"},
+    prospects: [],
+    observations: []
+  },
+  "reply-classification": {
+    prospect: {name: "Example Software Company"},
+    reply_text: "This sounds interesting. Can you share more details?"
+  }
+};
+
+function localAiExample() {
+  const select = document.getElementById('localai-workflow');
+  const input = document.getElementById('localai-input');
+  if (!select || !input) return;
+  input.value = JSON.stringify(LOCAL_AI_EXAMPLES[select.value] || {}, null, 2);
+}
+
+async function loadLocalAI() {
+  const hardware = document.getElementById('localai-hardware');
+  if (!hardware) return;
+  hardware.innerHTML = '<p class="desc">Checking local hardware and model recommendations…</p>';
+  const result = await api('/api/hardware');
+  if (!result) {
+    hardware.innerHTML = '<p class="desc">Could not reach the local dashboard API.</p>';
+    return;
+  }
+  hardware.innerHTML =
+    '<pre class="card" style="white-space:pre-wrap;overflow-wrap:anywhere">' +
+    escHtml(JSON.stringify(result, null, 2)) + '</pre>';
+}
+
+async function runLocalAIWorkflow() {
+  const select = document.getElementById('localai-workflow');
+  const input = document.getElementById('localai-input');
+  const output = document.getElementById('localai-output');
+  const button = document.getElementById('localai-run');
+  if (!select || !input || !output || !button) return;
+
+  let payload;
+  try {
+    payload = JSON.parse(input.value);
+    if (!payload || Array.isArray(payload) || typeof payload !== 'object') {
+      throw new Error('Input must be a JSON object.');
+    }
+  } catch (error) {
+    output.textContent = 'Invalid JSON: ' + error.message;
+    return;
+  }
+
+  button.disabled = true;
+  button.textContent = 'Running locally…';
+  output.textContent = 'Waiting for the local Ollama model…';
+
+  try {
+    const result = await api('/api/local-workflows/' + encodeURIComponent(select.value), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    output.textContent = JSON.stringify(result || {error: 'No response from local API.'}, null, 2);
+  } catch (error) {
+    output.textContent = 'Workflow request failed: ' + error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Run workflow';
+  }
+}
+
+async function runLocalAISearch() {
+  const query = document.getElementById('localai-query');
+  const docs = document.getElementById('localai-documents');
+  const output = document.getElementById('localai-search-output');
+  const button = document.getElementById('localai-search');
+  if (!query || !docs || !output || !button) return;
+
+  let documents;
+  try {
+    documents = JSON.parse(docs.value);
+    if (!Array.isArray(documents)) throw new Error('Documents must be a JSON array.');
+  } catch (error) {
+    output.textContent = 'Invalid documents JSON: ' + error.message;
+    return;
+  }
+
+  button.disabled = true;
+  button.textContent = 'Searching locally…';
+  try {
+    const result = await api('/api/local-search', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({query: query.value, documents})
+    });
+    output.textContent = JSON.stringify(result || {error: 'No response from local API.'}, null, 2);
+  } catch (error) {
+    output.textContent = 'Search failed: ' + error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Search local documents';
   }
 }
 
@@ -4223,6 +4377,7 @@ function setupHtml(st, engine, mode, setup) {
       row('neveremail', 'Opt-outs and bounces', 'Everyone Sellbird will never email again, and why', '', '') + '</div>') +
     sec('su-finding', 'Finding people', '<div class="w">' +
       row('company', 'Your company', 'What you sell, who you sell to, the offer every first email ends with, your address', '', '') +
+      row('localai', 'Local AI workbench', 'Run eight local sales-intelligence workflows, inspect hardware and search local text', 'Local only', 'good') +
       row('signals', 'Signals', 'Your agent suggests what marks a good prospect; you confirm which ones count',
           sig ? (sig.confirmed ? sig.confirmed + ' on' : sig.proposed ? sig.proposed + ' to confirm' : 'None yet') : '',
           sig && sig.confirmed ? 'good' : sig && sig.proposed ? 'wait' : '') +
@@ -5843,6 +5998,32 @@ function ce(t) {
 function lines(list) { return (list || []).join('\n'); }
 function splitLines(text) { return String(text || '').split('\n').map(x => x.trim()).filter(Boolean); }
 
+async function switchActiveProduct(productId) {
+  if (!productId) return;
+
+  if (!confirm('Switch active product? Unsaved edits on this page will be lost.')) {
+    await loadCompany();
+    return;
+  }
+
+  const select = document.getElementById('active-product-select');
+  if (select) select.disabled = true;
+
+  const result = await api('/api/products/active', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({product_id: productId})
+  });
+
+  if (result && result.success) {
+    showToast(result.message || 'Active product changed.', 'success');
+  } else {
+    showToast((result && result.message) || 'Could not switch product.', 'error');
+  }
+
+  await loadCompany();
+}
+
 async function loadCompany() {
   const body = document.getElementById('company-body');
   const data = await api('/api/company');
@@ -5851,7 +6032,28 @@ async function loadCompany() {
   _company = data;
   const o = data.offer || {}, p = data.product || {}, icp = data.icp || {}, s = data.persona || {};
   const objections = Object.entries(p.objection_responses || {});
+  const productsData = await api('/api/products');
+  const productSelector = productsData && Array.isArray(productsData.products)
+    ? `<section class="card company-card">
+        <div class="company-card-head">
+          <h3>Product profiles</h3>
+          <span class="hint">Choose which product Sellbird works from</span>
+        </div>
+        <div class="form-group">
+          <label for="active-product-select">Active product</label>
+          <select id="active-product-select"
+            onchange="switchActiveProduct(this.value)">
+            ${productsData.products.map(item =>
+              `<option value="${ce(item.id)}" ${item.active ? 'selected' : ''}>${ce(item.name)}</option>`
+            ).join('')}
+          </select>
+        </div>
+        <p class="desc">Each product uses its own product details and ideal customer profile.</p>
+      </section>`
+    : '';
   body.innerHTML = `
+  ${productSelector}
+
   <section class="card company-card" aria-labelledby="co-offer-h">
     <div class="company-card-head">
       <h3 id="co-offer-h">Your offer</h3>

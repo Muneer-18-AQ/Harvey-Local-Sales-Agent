@@ -324,6 +324,22 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
 
     while not stop_event.is_set():
         try:
+            # Refresh the active product profile at every heartbeat.
+            # All agents share this config object, so they pick up the
+            # latest product and ICP on the next cycle.
+            try:
+                latest_config = load_config()
+                if latest_config.products and latest_config.active_product_id:
+                    config.product = latest_config.product
+                    config.icp = latest_config.icp
+                    config.products = latest_config.products
+                    config.active_product_id = latest_config.active_product_id
+            except Exception as refresh_error:
+                logger.warning(
+                    "Could not refresh active product; keeping the previous "
+                    f"profile: {type(refresh_error).__name__}"
+                )
+
             # 0. Approval or autopilot, as the config file says now: the
             # dashboard can switch it while Sellbird runs.
             await sync_sending_mode(config, state)

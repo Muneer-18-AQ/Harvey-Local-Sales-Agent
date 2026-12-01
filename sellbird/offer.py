@@ -245,7 +245,23 @@ def save_company(config_file: Path, section: str, fields: dict) -> dict:
             raise ValueError(f"the product {key} can't be empty")
     raw = read_user_text(config_file)
     data = yaml.safe_load(raw) or {}
-    if section == "offer":
+    # Product-specific settings belong to the currently active profile.
+    profiles = data.get("products") or []
+    if section in ("product", "icp", "offer") and profiles:
+        active_id = data.get("active_product_id")
+        selected = next(
+            (item for item in profiles if item.get("id") == active_id),
+            None,
+        )
+        if selected is None:
+            raise ValueError("the active product profile could not be found")
+
+        if section == "offer":
+            product_data = selected.setdefault("product", {})
+            target = product_data.setdefault("offer", {})
+        else:
+            target = selected.setdefault(section, {})
+    elif section == "offer":
         target = data.setdefault("product", {}).setdefault("offer", {})
     else:
         target = data.setdefault(section, {})

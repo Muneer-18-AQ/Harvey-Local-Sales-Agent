@@ -86,6 +86,14 @@ class ICPConfig(BaseModel):
     keyword_variants: dict[str, list[str]] = {}
 
 
+class ProductProfileConfig(BaseModel):
+    """A product and its own ideal customer profile."""
+    id: str
+    name: str
+    product: ProductConfig
+    icp: ICPConfig
+
+
 class WarmupConfig(BaseModel):
     """Cold-email ramp for a new domain or mailbox.
 
@@ -696,7 +704,7 @@ class UsageConfig(BaseModel):
         return v
 
 
-BRAIN_PROVIDERS = ("claude", "codex")
+BRAIN_PROVIDERS = ("ollama",)
 CODEX_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 
 # Model names are passed to a CLI, so they must look like a model name and
@@ -713,14 +721,14 @@ class BrainConfig(BaseModel):
     your own Claude Code / Codex settings are never read or changed.
     """
 
-    provider: str = "claude"
-    model: str = ""  # empty = the provider's own default
+    provider: str = "ollama"
+    model: str = "qwen3:4b"
     reasoning_effort: str = ""  # codex only; empty = model default
 
     @field_validator("provider", mode="before")
     @classmethod
     def _valid_provider(cls, v) -> str:
-        v = str(v or "claude").strip().lower()
+        v = str(v or "ollama").strip().lower()
         if v not in BRAIN_PROVIDERS:
             raise ValueError(
                 f"'{v}' is not a supported brain provider. "
@@ -909,7 +917,47 @@ class SellbirdConfig(BaseModel):
     persona: PersonaConfig
     product: ProductConfig
     icp: ICPConfig
+    products: list[ProductProfileConfig] = Field(default_factory=list)
+    active_product_id: str = ""
     channels: ChannelsConfig = ChannelsConfig()
+
+    def switch_product(self, product_id: str) -> None:
+        """Switch the active product and its matching ICP."""
+        selected = next(
+            (item for item in self.products if item.id == product_id),
+            None,
+        )
+        if selected is None:
+            raise ValueError(f"Unknown product profile: {product_id}")
+
+        self.product = selected.product
+        self.icp = selected.icp
+        self.active_product_id = selected.id
+
+    @model_validator(mode="before")
+    @classmethod
+    def select_active_product(cls, data):
+        if not isinstance(data, dict):
+            return data
+
+        profiles = data.get("products") or []
+        if not profiles:
+            return data
+
+        active_id = data.get("active_product_id") or profiles[0].get("id")
+        selected = next(
+            (item for item in profiles if item.get("id") == active_id),
+            None,
+        )
+        if selected is None:
+            raise ValueError(
+                f"active_product_id '{active_id}' does not match a saved product profile."
+            )
+
+        data["active_product_id"] = active_id
+        data["product"] = selected["product"]
+        data["icp"] = selected["icp"]
+        return data
     usage: UsageConfig = UsageConfig()
     brain: BrainConfig = BrainConfig()
     compliance: ComplianceConfig = ComplianceConfig()

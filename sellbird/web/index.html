@@ -314,6 +314,69 @@
   <div id="setup-body"></div>
 </div>
 
+
+<!-- Local AI workbench -->
+<div id="localai" class="section">
+  <div class="section-head">
+    <div>
+      <h1 tabindex="-1">Local AI workbench</h1>
+      <p>Eight sales-intelligence workflows powered by local Ollama inference. No cloud AI fallback. Email generation creates drafts only.</p>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:18px">
+    <h2>Local hardware and model</h2>
+    <p class="desc">Hardware detection and recommended local model sizes.</p>
+    <div id="localai-hardware"><p class="desc">Loading hardware information…</p></div>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="loadLocalAI()">Refresh hardware</button>
+  </div>
+
+  <div class="card" style="margin-bottom:18px">
+    <h2>Run a sales-intelligence workflow</h2>
+    <p class="desc">Choose a workflow, load its example JSON, edit the input, and run it using your local model.</p>
+    <div class="form-group">
+      <label class="form-label" for="localai-workflow">Workflow</label>
+      <select class="form-input" id="localai-workflow" onchange="localAiExample()">
+        <option value="business-profile">1. Business profile generation</option>
+        <option value="product-icp">2. Product-specific ICP</option>
+        <option value="prospect-research">3. Local prospect research</option>
+        <option value="buying-signals">4. Buying-signal classification</option>
+        <option value="problem-statement">5. Problem statement generation</option>
+        <option value="personalized-email">6. Personalized email draft</option>
+        <option value="prospect-score">7. Prospect scoring</option>
+        <option value="reply-classification">8. Reply classification</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="localai-input">Workflow input (JSON)</label>
+      <textarea class="form-input" id="localai-input" rows="13" spellcheck="false"></textarea>
+    </div>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="localAiExample()">Load example</button>
+    <button type="button" class="btn btn-primary btn-sm" id="localai-run" onclick="runLocalAIWorkflow()">Run workflow</button>
+    <h3 style="margin-top:20px">Workflow result</h3>
+    <pre class="card" id="localai-output" style="white-space:pre-wrap;overflow-wrap:anywhere;min-height:70px">Results will appear here. No email will be sent.</pre>
+  </div>
+
+  <div class="card">
+    <h2>Local semantic search</h2>
+    <p class="desc">Rank text documents supplied below using the locally installed all-MiniLM-L6-v2 embedding model.</p>
+    <div class="form-group">
+      <label class="form-label" for="localai-query">Search query</label>
+      <input class="form-input" id="localai-query" placeholder="e.g. companies hiring sales teams">
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="localai-documents">Local documents (JSON array of strings)</label>
+      <textarea class="form-input" id="localai-documents" rows="6" spellcheck="false">[
+  "A SaaS company hiring sales representatives.",
+  "An online retailer improving customer support.",
+  "A software company looking for lead generation tools."
+]</textarea>
+    </div>
+    <button type="button" class="btn btn-secondary btn-sm" id="localai-search" onclick="runLocalAISearch()">Search local documents</button>
+    <pre class="card" id="localai-search-output" style="white-space:pre-wrap;overflow-wrap:anywhere;min-height:60px">Search results will appear here.</pre>
+  </div>
+</div>
+
 <!-- Signals: the confirmation gate -->
 <!-- Your company: everything Sellbird writes from (sellbird.offer) -->
 <div id="company" class="section">

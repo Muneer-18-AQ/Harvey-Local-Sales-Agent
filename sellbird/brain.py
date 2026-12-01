@@ -40,7 +40,7 @@ _NON_RETRYABLE_PATTERNS = (
 )
 
 
-PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex"}
+PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex", "ollama": "Ollama (local)"}
 
 # Settings key holding the brain's last health transition, for `sellbird
 # status` and the dashboard: {"provider", "status": "ok"|"paused", "reason",
@@ -111,7 +111,7 @@ class Brain:
         self.transport = transport
         self.config = brain_config or BrainConfig()
         self.provider = self.config.provider
-        self.model = self.config.model
+        self.model = self.config.model or ("qwen3:4b" if self.provider == "ollama" else "")
         self.codex = None
         # Whether the last think_json got no reply at all (an outage, logout,
         # rate limit or timeout), as opposed to a reply that wasn't valid
@@ -130,8 +130,9 @@ class Brain:
                 model=self.model, reasoning_effort=self.config.reasoning_effort
             )
             self.quota = CodexQuotaClient(self.codex)
+        elif self.provider == "ollama":
+            self.quota = None
         else:
-            # Lazy import avoids a cycle (quota -> usage -> state).
             from sellbird.integrations.quota import QuotaClient
             self.quota = QuotaClient()
 
@@ -166,6 +167,26 @@ class Brain:
         PROVIDER_RECHECK_SECONDS, so a persistent problem doesn't start
         runtimes every heartbeat.
         """
+        if self.provider == "ollama":
+            import httpx
+            try:
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    response = await client.get("http://127.0.0.1:11434/api/tags")
+                    response.raise_for_status()
+                    models = response.json().get("models", [])
+                available = {item.get("name") for item in models}
+                if self.model not in available:
+                    raise RuntimeError(f"Local model '{self.model}' is not installed. Run: ollama pull {self.model}")
+                if self.unavailable:
+                    await self._mark_available()
+                return ""
+            except Exception as e:
+                reason = str(e) if isinstance(e, RuntimeError) else (
+                    "Cannot connect to Ollama at 127.0.0.1:11434. Start Ollama and try again."
+                )
+                await self._mark_unavailable(RuntimeError(reason))
+                return self.unavailable
+
         if self.provider != "codex":
             return await self._claude_preflight()
         from sellbird.codex import CodexError
@@ -223,6 +244,8 @@ class Brain:
         return ""
 
     def _fingerprint(self):
+        if self.provider == "ollama":
+            return ("ollama", self.model)
         if self.provider == "codex":
             return self.codex.fingerprint()
         from sellbird.claude_runtime import fingerprint
@@ -291,6 +314,12 @@ class Brain:
         ``agent``/``task`` label the call in the usage_events ledger so the
         dashboard can attribute tokens and cost to specific work.
         """
+        if self.provider == "ollama":
+            return await self._think_ollama(
+                prompt, expect_json=expect_json, timeout=timeout,
+                max_retries=max_retries, agent=agent, task=task,
+                session_id=session_id,
+            )
         if self.transport is not None:
             return await self._think_transport(prompt, expect_json=expect_json,
                                                timeout=timeout, agent=agent, task=task)
@@ -440,6 +469,78 @@ class Brain:
             f"Brain call failed after {max_retries + 1} attempts. "
             f"Last error: {str(last_error)[:200]}"
         )
+        return ""
+
+    async def _think_ollama(
+        self, prompt: str, *, expect_json: bool, timeout: float,
+        max_retries: int, agent: str, task: str, session_id: str | None,
+    ) -> str:
+        """Run inference exclusively through the local Ollama service."""
+        import httpx
+
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+        }
+        if expect_json:
+            payload["format"] = "json"
+
+        last_error = ""
+        for attempt in range(max_retries + 1):
+            if attempt:
+                await asyncio.sleep(RETRY_BASE_DELAY * (2 ** (attempt - 1)))
+            started = time.monotonic()
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    response = await client.post(
+                        "http://127.0.0.1:11434/api/chat", json=payload
+                    )
+                    response.raise_for_status()
+                    result = response.json()
+
+                content = str(result.get("message", {}).get("content", "")).strip()
+                if not content:
+                    raise RuntimeError("Ollama returned an empty response.")
+
+                duration_ms = int((time.monotonic() - started) * 1000)
+                try:
+                    await self.state.record_usage_event(
+                        agent=agent,
+                        task=task or "local_inference",
+                        session_id=session_id or "",
+                        model=self.model,
+                        input_tokens=int(result.get("prompt_eval_count") or 0),
+                        output_tokens=int(result.get("eval_count") or 0),
+                        cost_usd=0.0,
+                        duration_ms=duration_ms,
+                        num_turns=1,
+                        is_error=False,
+                        source="ollama_local",
+                        provider="ollama",
+                    )
+                except Exception as e:
+                    logger.warning(f"Could not record local inference usage: {e}")
+
+                if self.unavailable:
+                    await self._mark_available()
+
+                logger.info(
+                    "Local Ollama inference completed: model=%s cost_usd=0",
+                    self.model,
+                )
+                return content
+
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                last_error = type(e).__name__
+                logger.warning("Local Ollama inference failed (%s).", last_error)
+
+        await self._mark_unavailable(RuntimeError(
+            f"Local Ollama inference failed ({last_error}). "
+            "No cloud provider fallback was attempted."
+        ))
         return ""
 
     async def _think_codex(
@@ -672,6 +773,8 @@ class Brain:
         user's own interactive work. Fallback when those are unavailable:
         Sellbird's own call counter for this provider against max_daily_calls.
         """
+        if self.provider == "ollama":
+            return True
         await self._expire_usage_pause()
         if time.monotonic() < self._usage_limited_until:
             # Codex said the plan is out of usage: an unreadable quota must

@@ -58,3 +58,15 @@ sellbird.yaml.*
 harvey.local.yaml
 harvey.local.yaml.*
 harvey.yaml.*
+
+# Local backups and recovery copies
+backups/
+*.before-local-only
+*.before-local-workflow-api
+*.before-products-api
+*.before-product-refresh
+*.before-localai-ui
+*.before-product-selector
+*.before-multiproduct-save
+
+*.before-disable-web-scout

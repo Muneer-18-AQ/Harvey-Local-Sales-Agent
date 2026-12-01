@@ -184,50 +184,11 @@ async def _test_claude(brain: Brain) -> bool:
 
 
 def _ask_brain_config() -> BrainConfig:
-    """Ask which subscription Sellbird thinks with. Claude is the default."""
-    _print_sellbird("I think with an AI subscription you already pay for:")
-    print("    claude — your Claude plan, via Claude Code (default)")
-    print("    codex  — your ChatGPT plan, via the Codex CLI")
-    while True:
-        provider = _ask("Which one? (claude/codex)", default="claude").lower()
-        if provider == "codex":
-            from sellbird.codex import CodexError, require_supported_platform
-            try:
-                require_supported_platform()
-            except CodexError as e:
-                print(f"    ({e})")
-                continue
-        if provider in ("claude", "codex"):
-            break
-        print("    (type claude or codex)")
-    if provider == "codex":
-        from sellbird.codex import SUGGESTED_MODEL
-        print(f"    {SUGGESTED_MODEL} is the Codex model Sellbird has verified as text-only")
-        print("    (no code-execution tools). Press Enter to use it, or type another.")
-    while True:
-        if provider == "codex":
-            model = _ask("Model", default=SUGGESTED_MODEL, required=False)
-        else:
-            model = _ask("Model (leave blank for the default)", required=False)
-        try:
-            return BrainConfig(provider=provider, model=model)
-        except ValidationError:
-            print("    (that doesn't look like a model name — try again or leave blank)")
-
-
-async def _test_instantly(api_key: str) -> bool:
-    """Test the Instantly API key."""
-    import httpx
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(
-                "https://api.instantly.ai/api/v2/accounts",
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
-            return resp.status_code == 200
-    except Exception:
-        return False
-
+    """Configure the local Ollama model. No cloud provider is used."""
+    _print_sellbird("Using local AI inference through Ollama:")
+    print("    Provider: Ollama (local)")
+    print("    Model: qwen3:4b")
+    return BrainConfig(provider="ollama", model="qwen3:4b")
 
 class SetupWizard:
     def __init__(self):
@@ -294,13 +255,31 @@ class SetupWizard:
         await self._print_summary()
 
     async def _check_prerequisites(self):
-        """Pick the brain provider and verify its CLI is installed and working."""
+        """Verify the local Ollama service and model."""
         self.brain_config = _ask_brain_config()
-        if self.brain_config.provider == "codex":
-            await self._check_codex()
-        else:
-            await self._check_claude()
 
+        print("\n  Checking local Ollama...", end=" ", flush=True)
+        state = StateManager()
+        await state.init_db()
+        brain = Brain(state, self.brain_config)
+
+        problem = await brain.preflight()
+        if problem:
+            print("✗ Failed")
+            _print_sellbird(problem)
+            _print_sellbird("Start Ollama and make sure qwen3:4b is installed.")
+            raise SystemExit(1)
+
+        print("✓ Connected")
+        print("  Testing local model...", end=" ", flush=True)
+        if await _test_claude(brain):
+            print("✓ Working")
+        else:
+            print("✗ Failed")
+            _print_sellbird("The local Ollama model did not pass its test.")
+            raise SystemExit(1)
+
+        self._check_python_packages()
     async def _check_claude(self):
         # Check Claude CLI
         print("\n  Checking Claude Code CLI...", end=" ")

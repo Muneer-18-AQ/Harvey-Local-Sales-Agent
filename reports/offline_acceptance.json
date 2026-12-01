@@ -1,0 +1,23 @@
+{
+  "timestamp_utc": "2026-12-01T10:52:59.310603+00:00",
+  "inference_provider": "ollama",
+  "model": "qwen3:4b",
+  "internet_required_during_test": false,
+  "email_sent": false,
+  "external_ai_api_used": false,
+  "workflows": {
+    "business_profile": "PASS",
+    "product_icp": "PASS",
+    "local_prospect_research": "PASS",
+    "buying_signal_classification": "PASS",
+    "problem_statement": "PASS",
+    "personalized_email_draft": "PASS",
+    "prospect_scoring": "PASS",
+    "reply_classification": "PASS"
+  },
+  "total_passed": 8,
+  "total_workflows": 8,
+  "reply_category": "unsubscribe",
+  "email_draft_created": true,
+  "prospect_score": 75
+}

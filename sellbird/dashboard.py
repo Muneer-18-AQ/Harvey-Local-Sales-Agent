@@ -877,6 +877,245 @@ async def save_offer_route(request: Request):
                        else "Saved. With no offer, first emails end with a question."}
 
 
+
+@app.get("/api/hardware")
+async def get_local_hardware():
+    """Return local hardware details and model recommendations."""
+    from sellbird.hardware import hardware_report
+    return hardware_report()
+
+
+@app.post("/api/local-search")
+async def local_semantic_search(request: Request):
+    """Search only text explicitly supplied from local records."""
+    from sellbird.local_embeddings import rank_similar_documents
+
+    try:
+        body = await request.json()
+        query = str(body.get("query") or "").strip()
+        documents = body.get("documents") or []
+
+        if not query or not isinstance(documents, list):
+            return JSONResponse(
+                {"error": "Provide a query and a list of local documents."},
+                status_code=400,
+            )
+
+        if len(documents) > 100:
+            return JSONResponse(
+                {"error": "A maximum of 100 documents is allowed per search."},
+                status_code=400,
+            )
+
+        results = rank_similar_documents(query, [str(item) for item in documents])
+        return {"results": results, "model": "all-MiniLM-L6-v2", "local_only": True}
+    except Exception as exc:
+        logger.exception("Local semantic search failed")
+        return JSONResponse(
+            {"error": f"Local semantic search failed: {type(exc).__name__}"},
+            status_code=500,
+        )
+
+
+@app.post("/api/local-workflows/{workflow}")
+async def run_local_workflow(workflow: str, request: Request):
+    """Run one of the eight local Ollama sales-intelligence workflows."""
+    from sellbird.local_workflows import (
+        generate_business_profile,
+        generate_product_icp,
+        research_local_prospect,
+        classify_buying_signals,
+        generate_problem_statement,
+        generate_personalized_email,
+        score_prospect,
+        classify_reply,
+    )
+
+    handlers = {
+        "business-profile": generate_business_profile,
+        "product-icp": generate_product_icp,
+        "prospect-research": research_local_prospect,
+        "buying-signals": classify_buying_signals,
+        "problem-statement": generate_problem_statement,
+        "personalized-email": generate_personalized_email,
+        "prospect-score": score_prospect,
+        "reply-classification": classify_reply,
+    }
+
+    handler = handlers.get(workflow)
+    if handler is None:
+        return JSONResponse(
+            {"error": "Unknown workflow.", "available": list(handlers)},
+            status_code=404,
+        )
+
+    try:
+        body = await request.json()
+        brain, state, config = await _offer_brain()
+
+        if config.brain.provider != "ollama":
+            return JSONResponse(
+                {"error": "Local-only mode requires Ollama. Cloud inference is disabled."},
+                status_code=503,
+            )
+
+        problem = await brain.preflight()
+        if problem:
+            return JSONResponse(
+                {"error": f"Local Ollama is unavailable: {problem}"},
+                status_code=503,
+            )
+
+        product = config.product.model_dump()
+        prospect = body.get("prospect") or {}
+        research = body.get("research") or {}
+        result = None
+
+        if workflow == "business-profile":
+            result = await handler(brain, body.get("company_info") or {})
+        elif workflow == "product-icp":
+            result = await handler(brain, body.get("product") or product)
+        elif workflow == "prospect-research":
+            result = await handler(
+                brain, prospect, body.get("local_evidence") or []
+            )
+        elif workflow == "buying-signals":
+            result = await handler(brain, body.get("evidence") or [])
+        elif workflow == "problem-statement":
+            result = await handler(
+                brain, prospect, research, body.get("product") or product
+            )
+        elif workflow == "personalized-email":
+            result = await handler(
+                brain,
+                prospect,
+                research,
+                body.get("product") or product,
+                body.get("problem") or {},
+            )
+        elif workflow == "prospect-score":
+            result = handler(
+                body.get("company") or {},
+                body.get("prospects") or [],
+                body.get("observations") or [],
+                config,
+                dnc=body.get("dnc"),
+            )
+        elif workflow == "reply-classification":
+            result = await handler(
+                brain,
+                str(body.get("reply_text") or ""),
+                prospect,
+            )
+
+        return {
+            "success": True,
+            "workflow": workflow,
+            "provider": "ollama",
+            "model": config.brain.model,
+            "result": result,
+            "email_sent": False,
+        }
+
+    except Exception as exc:
+        logger.exception("Local workflow %s failed", workflow)
+        return JSONResponse(
+            {
+                "success": False,
+                "workflow": workflow,
+                "error": f"{type(exc).__name__}: {exc}",
+                "email_sent": False,
+            },
+            status_code=500,
+        )
+
+
+@app.get("/api/products")
+async def get_products():
+    """List saved product profiles and identify the active product."""
+    from sellbird.config import load_config
+
+    try:
+        config = load_config(str(_offer_config_file()))
+        return {
+            "active_product_id": config.active_product_id,
+            "products": [
+                {
+                    "id": profile.id,
+                    "name": profile.product.name,
+                    "industries": profile.icp.industries,
+                    "titles": profile.icp.titles,
+                    "active": profile.id == config.active_product_id,
+                }
+                for profile in config.products
+            ],
+        }
+    except Exception as e:
+        return JSONResponse(
+            {"error": f"Couldn't load product profiles: {e}"},
+            status_code=500,
+        )
+
+
+@app.post("/api/products/active")
+async def set_active_product(request: Request):
+    """Persistently switch the active product without changing other profiles."""
+    from sellbird.config import load_config
+
+    body = await request.json() if request.headers.get(
+        "content-type", ""
+    ).startswith("application/json") else {}
+
+    product_id = str((body or {}).get("product_id") or "").strip()
+    if not product_id:
+        return JSONResponse(
+            {"success": False, "message": "A product_id is required."},
+            status_code=400,
+        )
+
+    try:
+        config_file = _offer_config_file()
+        config = load_config(str(config_file))
+
+        selected = next(
+            (profile for profile in config.products if profile.id == product_id),
+            None,
+        )
+        if selected is None:
+            return JSONResponse(
+                {"success": False, "message": "Unknown product profile."},
+                status_code=404,
+            )
+
+        raw = config_file.read_text(encoding="utf-8")
+        data = yaml.safe_load(raw) or {}
+        data["active_product_id"] = product_id
+
+        backup = config_file.with_name(config_file.name + ".bak")
+        backup.write_text(raw, encoding="utf-8")
+        config_file.write_text(
+            yaml.safe_dump(
+                data,
+                default_flow_style=False,
+                sort_keys=False,
+                allow_unicode=True,
+            ),
+            encoding="utf-8",
+        )
+
+        return {
+            "success": True,
+            "active_product_id": product_id,
+            "product_name": selected.product.name,
+            "message": f"Active product changed to {selected.product.name}.",
+        }
+    except Exception as e:
+        return JSONResponse(
+            {"success": False, "message": f"Couldn't switch product: {e}"},
+            status_code=500,
+        )
+
+
 @app.get("/api/company")
 async def get_company():
     """Your company: everything Sellbird writes from, and any offer your agent proposed."""
